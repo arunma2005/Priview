@@ -1,0 +1,73 @@
+# Local-only project specification documents
+your_data_your_rules_detailed_prd.pdf
+your_data_your_rules_ui_design_direction_updated.pdf
+
+# Environment variables, API keys, and credentials
+.env
+.env.*
+!.env.example
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+secrets/
+credentials.json
+*service-account*.json
+
+# Private user uploads, local databases, vector stores, and generated sensitive data
+uploads/
+user_uploads/
+storage/
+data/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-*
+*.duckdb
+chroma/
+vectorstore/
+*.faiss
+tmp/
+temp/
+logs/
+*.log
+
+# Node.js / Frontend / TypeScript
+node_modules/
+.next/
+out/
+dist/
+build/
+.turbo/
+.vercel/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# Python (analysis, parsing, and retrieval services)
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+.coverage
+
+# OS & Editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/*
+!.vscode/extensions.json
+.idea/
+*.swp
+*.swo

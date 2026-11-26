@@ -1,0 +1,16 @@
+:root {
+  /* Brand & editorial surface palette */
+  --color-bg: #FAF4EE;
+  --color-surface: #FFFDFB;
+  --color-text: #332A27;
+  --color-primary: #B9684F;
+  --color-primary-hover: #A4573F;
+  --color-secondary: #F0DCD2;
+  --color-accent: #8A806D;
+  --color-border: #E5DCD4;
+
+  /* Separate status tokens (never rely on colour alone) */
+  --color-status-ok: #2E6F40;
+  --color-status-warn: #9A5B13;
+  --color-status-muted: #6F665D;
+}
