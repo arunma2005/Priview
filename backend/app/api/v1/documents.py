@@ -10,6 +10,7 @@ from app.core.config import get_settings
 from app.schemas.document import (
     SUPPORTED_EXTENSIONS,
     ExtractionResponse,
+    ExtractionResult,
     SubmitTextRequest,
 )
 from app.services.extraction.dispatcher import extract_from_bytes, extract_from_paste
@@ -48,17 +49,12 @@ async def _read_bounded_upload(file: UploadFile, max_bytes: int) -> bytes:
     return bytes(buffer)
 
 
-@router.post(
-    "/upload",
-    response_model=ExtractionResponse,
-    summary="Upload a document (PDF, DOCX, TXT) and extract its text",
-    status_code=status.HTTP_200_OK,
-)
-async def upload_document(
+async def extract_uploaded_document(
     file: UploadFile,
-    title: Annotated[str | None, Form(max_length=200)] = None,
-) -> ExtractionResponse:
-    """Accept a file upload, validate it, and return structured extraction output."""
+    *,
+    title: str | None = None,
+) -> ExtractionResult:
+    """Validate an uploaded file, enforce size limits, and run text extraction."""
     filename = file.filename or ""
     ext = "." + filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
     if ext not in SUPPORTED_EXTENSIONS:
@@ -84,12 +80,26 @@ async def upload_document(
         )
 
     mime_type = file.content_type or ""
-    result = extract_from_bytes(
+    return extract_from_bytes(
         data,
         mime_type=mime_type,
         filename=filename,
         title=title,
     )
+
+
+@router.post(
+    "/upload",
+    response_model=ExtractionResponse,
+    summary="Upload a document (PDF, DOCX, TXT) and extract its text",
+    status_code=status.HTTP_200_OK,
+)
+async def upload_document(
+    file: UploadFile,
+    title: Annotated[str | None, Form(max_length=200)] = None,
+) -> ExtractionResponse:
+    """Accept a file upload, validate it, and return structured extraction output."""
+    result = await extract_uploaded_document(file, title=title)
     return ExtractionResponse(extraction=result)
 
 

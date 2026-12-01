@@ -1,15 +1,35 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import { Dropzone } from "../components/Dropzone";
 import { ExtractionReview } from "../components/ExtractionReview";
 import { Layout } from "../components/Layout";
-import { ApiError, ExtractionResult, pasteDocument, uploadDocument } from "../lib/api";
+import {
+  AnalysisResult,
+  ApiError,
+  ExtractionResult,
+  analyzeExtraction,
+  analyzePastedText,
+  pasteDocument,
+  uploadDocument,
+} from "../lib/api";
+import { AnalysisResultsView } from "./AnalysisResultsView";
+
+type ReviewSnapshot = {
+  result: ExtractionResult;
+  editedText: string;
+};
 
 type Step =
   | { kind: "submit" }
   | { kind: "loading"; label: string }
   | { kind: "review"; result: ExtractionResult; editedText: string }
-  | { kind: "confirmed"; text: string; title: string | null }
-  | { kind: "error"; message: string };
+  | { kind: "analyzing"; result: ExtractionResult; editedText: string }
+  | {
+      kind: "results";
+      extraction: ExtractionResult;
+      analysis: AnalysisResult;
+      reviewSnapshot: ReviewSnapshot;
+    }
+  | { kind: "error"; message: string; reviewSnapshot?: ReviewSnapshot };
 
 type InputMode = "upload" | "paste";
 
@@ -18,6 +38,13 @@ export function DocumentSubmitPage() {
   const [mode, setMode] = useState<InputMode>("upload");
   const [titleValue, setTitleValue] = useState("");
   const [pasteValue, setPasteValue] = useState("");
+  const analysisAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      analysisAbortRef.current?.abort();
+    };
+  }, []);
 
   const handleFile = useCallback(
     async (file: File) => {
@@ -59,19 +86,73 @@ export function DocumentSubmitPage() {
     }
   }, [pasteValue, titleValue]);
 
-  function handleConfirm(editedText: string, title: string | null) {
-    setStep({ kind: "confirmed", text: editedText, title });
+  const runAnalysis = useCallback(async (result: ExtractionResult, editedText: string) => {
+    analysisAbortRef.current?.abort();
+    const controller = new AbortController();
+    analysisAbortRef.current = controller;
+
+    const reviewSnapshot: ReviewSnapshot = { result, editedText };
+    setStep({ kind: "analyzing", result, editedText });
+
+    try {
+      const wasEdited = editedText !== result.plain_text;
+      const resp = wasEdited
+        ? await analyzePastedText(editedText, result.title ?? null, controller.signal)
+        : await analyzeExtraction(result, controller.signal);
+
+      if (controller.signal.aborted) return;
+
+      setStep({
+        kind: "results",
+        extraction: resp.extraction,
+        analysis: resp.analysis,
+        reviewSnapshot,
+      });
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") {
+        return;
+      }
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : "Policy analysis failed. Please try again.";
+      setStep({ kind: "error", message, reviewSnapshot });
+    } finally {
+      if (analysisAbortRef.current === controller) {
+        analysisAbortRef.current = null;
+      }
+    }
+  }, []);
+
+  function handleCancelAnalysis(result: ExtractionResult, editedText: string) {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
+    setStep({ kind: "review", result, editedText });
+  }
+
+  function returnToReview(snapshot: ReviewSnapshot) {
+    setStep({
+      kind: "review",
+      result: snapshot.result,
+      editedText: snapshot.editedText,
+    });
   }
 
   function reset() {
+    analysisAbortRef.current?.abort();
+    analysisAbortRef.current = null;
     setStep({ kind: "submit" });
     setTitleValue("");
     setPasteValue("");
   }
 
+  const containerWidthClass = step.kind === "results" ? "mx-auto max-w-5xl" : "mx-auto max-w-2xl";
+
   return (
     <Layout onBrandClick={reset}>
-      <div className="mx-auto max-w-2xl">
+      <div className={containerWidthClass}>
         {/* ---- Submit form ---- */}
         {step.kind === "submit" && (
           <section aria-labelledby="submit-heading" className="space-y-6">
@@ -178,18 +259,72 @@ export function DocumentSubmitPage() {
           </div>
         )}
 
+        {/* ---- Analyzing ---- */}
+        {step.kind === "analyzing" && (
+          <div className="flex flex-col items-center gap-4 py-20 text-center">
+            <div
+              aria-label="Analysing policy"
+              className="h-9 w-9 animate-spin rounded-full border-4 border-blush border-t-terracotta"
+            />
+            <p className="text-sm font-medium text-ink">
+              Analysing policy against verified source text…
+            </p>
+            <p className="max-w-md text-xs text-taupe">
+              Extracting findings and verifying verbatim quotations against the document. This
+              can take up to a minute for longer policies.
+            </p>
+            <button
+              type="button"
+              onClick={() => handleCancelAnalysis(step.result, step.editedText)}
+              className="mt-2 rounded border border-borderWarm bg-surface px-4 py-1.5 text-xs font-medium text-taupe transition-colors hover:border-terracotta hover:text-terracotta"
+            >
+              Cancel &amp; return to review
+            </button>
+          </div>
+        )}
+
         {/* ---- Error ---- */}
         {step.kind === "error" && (
           <div className="space-y-4 rounded-lg border border-red-200 bg-red-50 p-6">
-            <h2 className="text-base font-semibold text-red-800">Submission failed</h2>
+            <h2 className="text-base font-semibold text-red-800">
+              {step.reviewSnapshot ? "Analysis failed" : "Submission failed"}
+            </h2>
             <p className="text-sm text-red-700">{step.message}</p>
-            <button
-              type="button"
-              onClick={reset}
-              className="rounded border border-red-300 bg-white px-4 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
-            >
-              ← Try again
-            </button>
+            {step.reviewSnapshot ? (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() =>
+                    runAnalysis(step.reviewSnapshot!.result, step.reviewSnapshot!.editedText)
+                  }
+                  className="rounded bg-terracotta px-4 py-1.5 text-sm font-semibold text-white transition-colors hover:bg-terracotta-hover"
+                >
+                  Retry analysis
+                </button>
+                <button
+                  type="button"
+                  onClick={() => returnToReview(step.reviewSnapshot!)}
+                  className="rounded border border-red-300 bg-white px-4 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+                >
+                  ← Back to extraction review
+                </button>
+                <button
+                  type="button"
+                  onClick={reset}
+                  className="rounded border border-borderWarm bg-white px-4 py-1.5 text-sm font-medium text-taupe hover:border-terracotta hover:text-terracotta"
+                >
+                  Start over
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={reset}
+                className="rounded border border-red-300 bg-white px-4 py-1.5 text-sm font-medium text-red-700 hover:bg-red-50"
+              >
+                ← Try again
+              </button>
+            )}
           </div>
         )}
 
@@ -203,44 +338,19 @@ export function DocumentSubmitPage() {
                 prev.kind === "review" ? { ...prev, editedText: v } : prev,
               )
             }
-            onConfirm={() => handleConfirm(step.editedText, step.result.title ?? null)}
+            onConfirm={() => runAnalysis(step.result, step.editedText)}
             onReset={reset}
           />
         )}
 
-        {/* ---- Confirmed (placeholder for M2) ---- */}
-        {step.kind === "confirmed" && (
-          <div className="space-y-4 rounded-lg border border-borderWarm bg-surface p-8 text-center">
-            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-blush">
-              <svg
-                aria-hidden
-                className="h-6 w-6 text-terracotta"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth={2}
-                viewBox="0 0 24 24"
-              >
-                <path strokeLinecap="round" strokeLinejoin="round" d="m4.5 12.75 6 6 9-13.5" />
-              </svg>
-            </div>
-            <div>
-              <h2 className="text-lg font-semibold text-ink">Extraction confirmed</h2>
-              {step.title && (
-                <p className="mt-1 text-sm font-medium text-terracotta">{step.title}</p>
-              )}
-              <p className="mt-1 text-sm text-taupe">
-                {step.text.length.toLocaleString()} characters ready for analysis. Preference
-                questions and analysis will be available in M2.
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={reset}
-              className="rounded border border-borderWarm bg-canvas px-4 py-1.5 text-sm font-medium text-taupe hover:border-terracotta hover:text-terracotta"
-            >
-              ← Analyse another document
-            </button>
-          </div>
+        {/* ---- Analysis Results ---- */}
+        {step.kind === "results" && (
+          <AnalysisResultsView
+            extraction={step.extraction}
+            analysis={step.analysis}
+            onBackToReview={() => returnToReview(step.reviewSnapshot)}
+            onStartOver={reset}
+          />
         )}
       </div>
     </Layout>
