@@ -1,7 +1,9 @@
 # Local-only project specification documents
 your_data_your_rules_detailed_prd.pdf
 your_data_your_rules_ui_design_direction_updated.pdf
-
+compare_pdf.py
+extraction_feature.json
+extraction_main.json
 # Environment variables, API keys, and credentials
 .env
 .env.*

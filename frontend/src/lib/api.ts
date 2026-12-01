@@ -36,6 +36,65 @@ export interface ExtractionResponse {
   extraction: ExtractionResult;
 }
 
+export type FindingCategory =
+  | "data_collection"
+  | "data_use"
+  | "data_sharing"
+  | "data_retention"
+  | "user_rights"
+  | "security"
+  | "cookies_tracking"
+  | "childrens_privacy"
+  | "international_transfers"
+  | "policy_changes"
+  | "contact_governance";
+
+export type DisclosureStatus =
+  | "disclosed"
+  | "vague_or_ambiguous"
+  | "not_mentioned"
+  | "uncertain";
+
+export interface EvidenceReference {
+  quote: string;
+  start_offset: number;
+  end_offset: number;
+  section_id: string | null;
+  heading: string | null;
+  page: number | null;
+  occurrence_index: number;
+}
+
+export interface PolicyFinding {
+  finding_id: string;
+  category: FindingCategory;
+  title: string;
+  summary: string;
+  disclosure_status: DisclosureStatus;
+  evidence: EvidenceReference[];
+  uncertainty_note: string | null;
+}
+
+export interface MissingInformationDisclosure {
+  category: FindingCategory;
+  topic: string;
+  description: string;
+  status: DisclosureStatus;
+}
+
+export interface AnalysisResult {
+  document_title: string | null;
+  summary: string;
+  findings: PolicyFinding[];
+  missing_disclosures: MissingInformationDisclosure[];
+  warnings: string[];
+}
+
+export interface PolicyAnalysisResponse {
+  extraction: ExtractionResult;
+  analysis: AnalysisResult;
+}
+
 export interface HealthResponse {
   status: string;
   service: string;
@@ -120,4 +179,38 @@ export async function pasteDocument(
     signal,
   });
   return handleResponse<ExtractionResponse>(res);
+}
+
+// ---- Policy analysis ----
+
+export async function analyzeExtraction(
+  extraction: ExtractionResult,
+  signal?: AbortSignal,
+): Promise<PolicyAnalysisResponse> {
+  const res = await fetch(`${env.apiBaseUrl}/analysis/analyze`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ extraction }),
+    signal,
+  });
+  return handleResponse<PolicyAnalysisResponse>(res);
+}
+
+export async function analyzePastedText(
+  text: string,
+  title?: string | null,
+  signal?: AbortSignal,
+): Promise<PolicyAnalysisResponse> {
+  const trimmedTitle = title?.trim();
+  const payload: { text: string; title?: string } = { text };
+  if (trimmedTitle) {
+    payload.title = trimmedTitle;
+  }
+  const res = await fetch(`${env.apiBaseUrl}/analysis/paste`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  return handleResponse<PolicyAnalysisResponse>(res);
 }
