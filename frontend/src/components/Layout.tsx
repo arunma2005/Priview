@@ -10,6 +10,7 @@ interface LayoutProps {
   navItems?: NavItem[];
   brandHref?: string;
   onBrandClick?: (event: MouseEvent<HTMLAnchorElement>) => void;
+  headerAction?: ReactNode;
 }
 
 export function Layout({
@@ -17,6 +18,7 @@ export function Layout({
   navItems = [],
   brandHref = "/",
   onBrandClick,
+  headerAction,
 }: LayoutProps) {
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
@@ -42,19 +44,22 @@ export function Layout({
             </span>
           </a>
 
-          {navItems.length > 0 && (
-            <nav aria-label="Primary navigation" className="flex items-center gap-5">
-              {navItems.map((item) => (
-                <a
-                  key={item.href}
-                  href={item.href}
-                  className="text-xs font-medium text-taupe transition-colors hover:text-ink sm:text-sm"
-                >
-                  {item.label}
-                </a>
-              ))}
-            </nav>
-          )}
+          <div className="flex items-center gap-4">
+            {navItems.length > 0 && (
+              <nav aria-label="Primary navigation" className="flex items-center gap-5">
+                {navItems.map((item) => (
+                  <a
+                    key={item.href}
+                    href={item.href}
+                    className="text-xs font-medium text-taupe transition-colors hover:text-ink sm:text-sm"
+                  >
+                    {item.label}
+                  </a>
+                ))}
+              </nav>
+            )}
+            {headerAction}
+          </div>
         </div>
       </header>
 

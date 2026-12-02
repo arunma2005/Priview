@@ -93,7 +93,7 @@ class GeminiLLMProvider(LLMProvider):
             system_instruction=system_prompt,
             response_mime_type="application/json",
             response_json_schema=response_schema,
-            temperature=0.1,
+            temperature=0.0,
         )
         response = await self._call_generate(contents=user_prompt, config=config)
 

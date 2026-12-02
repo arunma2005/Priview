@@ -2,15 +2,33 @@ import { useState, useCallback, useEffect, useRef } from "react";
 import { Dropzone } from "../components/Dropzone";
 import { ExtractionReview } from "../components/ExtractionReview";
 import { Layout } from "../components/Layout";
+import { PreferenceProfilePanel } from "../components/PreferenceProfilePanel";
 import {
   AnalysisResult,
   ApiError,
   ExtractionResult,
+  FollowUpQuestion,
+  PreferenceLevel,
+  PreferenceProfile,
+  ScoreAnalysisResponse,
   analyzeExtraction,
   analyzePastedText,
   pasteDocument,
+  scorePolicyAnalysis,
   uploadDocument,
 } from "../lib/api";
+import {
+  CORE_DIMENSION_META,
+  countAnsweredCoreDimensions,
+  dismissFollowUpQuestion,
+  upsertClarificationAnswer,
+} from "../lib/preferenceDefinitions";
+import {
+  clearPreferenceProfile,
+  createEmptyPreferenceProfile,
+  loadPreferenceProfile,
+  savePreferenceProfile,
+} from "../lib/preferencesStorage";
 import { AnalysisResultsView } from "./AnalysisResultsView";
 
 type ReviewSnapshot = {
@@ -28,6 +46,9 @@ type Step =
       extraction: ExtractionResult;
       analysis: AnalysisResult;
       reviewSnapshot: ReviewSnapshot;
+      scoring: ScoreAnalysisResponse | null;
+      recalculatingScore: boolean;
+      scoringError: string | null;
     }
   | { kind: "error"; message: string; reviewSnapshot?: ReviewSnapshot };
 
@@ -38,11 +59,21 @@ export function DocumentSubmitPage() {
   const [mode, setMode] = useState<InputMode>("upload");
   const [titleValue, setTitleValue] = useState("");
   const [pasteValue, setPasteValue] = useState("");
+  const [preferenceProfile, setPreferenceProfile] = useState<PreferenceProfile | null>(
+    () => loadPreferenceProfile(),
+  );
+  const [showPreAnalysisPreferences, setShowPreAnalysisPreferences] = useState(false);
+
+  const preferenceProfileRef = useRef<PreferenceProfile | null>(preferenceProfile);
+  preferenceProfileRef.current = preferenceProfile;
+
   const analysisAbortRef = useRef<AbortController | null>(null);
+  const scoringAbortRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
     return () => {
       analysisAbortRef.current?.abort();
+      scoringAbortRef.current?.abort();
     };
   }, []);
 
@@ -86,12 +117,77 @@ export function DocumentSubmitPage() {
     }
   }, [pasteValue, titleValue]);
 
+  const recalculateScore = useCallback(
+    async (
+      extraction: ExtractionResult,
+      analysis: AnalysisResult,
+      profileForScoring: PreferenceProfile | null,
+    ) => {
+      scoringAbortRef.current?.abort();
+      const controller = new AbortController();
+      scoringAbortRef.current = controller;
+
+      setStep((prev) =>
+        prev.kind === "results"
+          ? { ...prev, recalculatingScore: true, scoringError: null }
+          : prev,
+      );
+
+      try {
+        const scoringResp = await scorePolicyAnalysis(
+          {
+            analysis,
+            source_text: extraction.plain_text,
+            extraction_quality_ok: extraction.quality_ok,
+            preference_profile:
+              profileForScoring ?? createEmptyPreferenceProfile(),
+            sections: extraction.sections,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
+        setStep((prev) =>
+          prev.kind === "results"
+            ? {
+                ...prev,
+                scoring: scoringResp,
+                recalculatingScore: false,
+                scoringError: null,
+              }
+            : prev,
+        );
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return;
+        }
+        const message =
+          err instanceof ApiError
+            ? err.message
+            : err instanceof Error
+              ? err.message
+              : "Failed to recalculate scores.";
+        setStep((prev) =>
+          prev.kind === "results"
+            ? { ...prev, recalculatingScore: false, scoringError: message }
+            : prev,
+        );
+      } finally {
+        if (scoringAbortRef.current === controller) {
+          scoringAbortRef.current = null;
+        }
+      }
+    },
+    [],
+  );
+
   const runAnalysis = useCallback(async (result: ExtractionResult, editedText: string) => {
     analysisAbortRef.current?.abort();
+    scoringAbortRef.current?.abort();
     const controller = new AbortController();
     analysisAbortRef.current = controller;
 
     const reviewSnapshot: ReviewSnapshot = { result, editedText };
+    setShowPreAnalysisPreferences(false);
     setStep({ kind: "analyzing", result, editedText });
 
     try {
@@ -102,11 +198,43 @@ export function DocumentSubmitPage() {
 
       if (controller.signal.aborted) return;
 
+      // Score deterministically using the latest saved profile (or empty profile) without another Gemini call.
+      const latestProfile = loadPreferenceProfile() ?? preferenceProfileRef.current;
+      let scoringResp: ScoreAnalysisResponse | null = null;
+      let scoringError: string | null = null;
+      try {
+        scoringResp = await scorePolicyAnalysis(
+          {
+            analysis: resp.analysis,
+            source_text: resp.extraction.plain_text,
+            extraction_quality_ok: resp.extraction.quality_ok,
+            preference_profile: latestProfile ?? createEmptyPreferenceProfile(),
+            sections: resp.extraction.sections,
+          },
+          controller.signal,
+        );
+      } catch (scoreErr) {
+        if (scoreErr instanceof DOMException && scoreErr.name === "AbortError") {
+          return;
+        }
+        scoringError =
+          scoreErr instanceof ApiError
+            ? scoreErr.message
+            : scoreErr instanceof Error
+              ? scoreErr.message
+              : "Failed to calculate policy scores.";
+      }
+
+      if (controller.signal.aborted) return;
+
       setStep({
         kind: "results",
         extraction: resp.extraction,
         analysis: resp.analysis,
         reviewSnapshot,
+        scoring: scoringResp,
+        recalculatingScore: false,
+        scoringError,
       });
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") {
@@ -126,6 +254,40 @@ export function DocumentSubmitPage() {
     }
   }, []);
 
+  function handleProfileChange(next: PreferenceProfile) {
+    savePreferenceProfile(next);
+    setPreferenceProfile(next);
+    if (step.kind === "results") {
+      void recalculateScore(step.extraction, step.analysis, next);
+    }
+  }
+
+  function handleClearPreferences() {
+    clearPreferenceProfile();
+    setPreferenceProfile(null);
+    if (step.kind === "results") {
+      void recalculateScore(step.extraction, step.analysis, null);
+    }
+  }
+
+  function handleAnswerFollowUp(question: FollowUpQuestion, level: PreferenceLevel) {
+    const next = upsertClarificationAnswer(preferenceProfileRef.current, question, level);
+    savePreferenceProfile(next);
+    setPreferenceProfile(next);
+    if (step.kind === "results") {
+      void recalculateScore(step.extraction, step.analysis, next);
+    }
+  }
+
+  function handleDismissFollowUp(questionKey: string) {
+    const next = dismissFollowUpQuestion(preferenceProfileRef.current, questionKey);
+    savePreferenceProfile(next);
+    setPreferenceProfile(next);
+    if (step.kind === "results") {
+      void recalculateScore(step.extraction, step.analysis, next);
+    }
+  }
+
   function handleCancelAnalysis(result: ExtractionResult, editedText: string) {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
@@ -133,6 +295,7 @@ export function DocumentSubmitPage() {
   }
 
   function returnToReview(snapshot: ReviewSnapshot) {
+    scoringAbortRef.current?.abort();
     setStep({
       kind: "review",
       result: snapshot.result,
@@ -142,17 +305,48 @@ export function DocumentSubmitPage() {
 
   function reset() {
     analysisAbortRef.current?.abort();
+    scoringAbortRef.current?.abort();
     analysisAbortRef.current = null;
+    scoringAbortRef.current = null;
     setStep({ kind: "submit" });
     setTitleValue("");
     setPasteValue("");
   }
 
-  const containerWidthClass = step.kind === "results" ? "mx-auto max-w-5xl" : "mx-auto max-w-2xl";
+  const answeredCoreCount = preferenceProfile
+    ? countAnsweredCoreDimensions(preferenceProfile)
+    : 0;
+
+  const containerWidthClass =
+    step.kind === "results" ? "mx-auto max-w-5xl" : "mx-auto max-w-2xl";
+
+  const headerPrefAction =
+    step.kind === "submit" || step.kind === "review" ? (
+      <button
+        type="button"
+        aria-expanded={showPreAnalysisPreferences}
+        onClick={() => setShowPreAnalysisPreferences((v) => !v)}
+        className="rounded border border-borderWarm bg-canvas px-3 py-1.5 text-xs font-medium text-ink transition-colors hover:border-terracotta hover:text-terracotta"
+      >
+        Privacy preferences ({answeredCoreCount}/{CORE_DIMENSION_META.length})
+      </button>
+    ) : null;
 
   return (
-    <Layout onBrandClick={reset}>
+    <Layout onBrandClick={reset} headerAction={headerPrefAction}>
       <div className={containerWidthClass}>
+        {showPreAnalysisPreferences &&
+          (step.kind === "submit" || step.kind === "review") && (
+            <div className="mb-8">
+              <PreferenceProfilePanel
+                profile={preferenceProfile}
+                onChange={handleProfileChange}
+                onClear={handleClearPreferences}
+                onClose={() => setShowPreAnalysisPreferences(false)}
+                closeLabel="Done"
+              />
+            </div>
+          )}
         {/* ---- Submit form ---- */}
         {step.kind === "submit" && (
           <section aria-labelledby="submit-heading" className="space-y-6">
@@ -348,6 +542,21 @@ export function DocumentSubmitPage() {
           <AnalysisResultsView
             extraction={step.extraction}
             analysis={step.analysis}
+            scoring={step.scoring}
+            recalculatingScore={step.recalculatingScore}
+            scoringError={step.scoringError}
+            preferenceProfile={preferenceProfile}
+            onPreferenceProfileChange={handleProfileChange}
+            onClearPreferences={handleClearPreferences}
+            onAnswerFollowUp={handleAnswerFollowUp}
+            onDismissFollowUp={handleDismissFollowUp}
+            onRetryScoring={() =>
+              void recalculateScore(
+                step.extraction,
+                step.analysis,
+                preferenceProfileRef.current,
+              )
+            }
             onBackToReview={() => returnToReview(step.reviewSnapshot)}
             onStartOver={reset}
           />

@@ -55,6 +55,60 @@ export type DisclosureStatus =
   | "not_mentioned"
   | "uncertain";
 
+export type PracticeStance =
+  | "protective"
+  | "necessary_or_standard"
+  | "intrusive_or_broad"
+  | "unclear";
+
+export type PracticePurpose =
+  | "essential_service"
+  | "service_delivery"
+  | "order_fulfilment"
+  | "security_fraud"
+  | "analytics"
+  | "personalisation"
+  | "advertising"
+  | "behavioural_advertising"
+  | "data_brokerage"
+  | "ai_training"
+  | "model_training"
+  | "cross_border"
+  | "user_control"
+  | "unspecified";
+
+export type RecipientType =
+  | "none"
+  | "essential_processors"
+  | "payment_processor"
+  | "delivery_provider"
+  | "affiliates"
+  | "analytics_partners"
+  | "advertising_partners"
+  | "advertising_partner"
+  | "data_brokers"
+  | "ai_provider"
+  | "public_authorities"
+  | "unspecified";
+
+export type DataCategory =
+  | "account_contact"
+  | "payment_billing"
+  | "usage_browsing"
+  | "location_device"
+  | "sensitive_data"
+  | "communications_content"
+  | "general_personal"
+  | "unspecified";
+
+export interface PracticeContext {
+  purpose?: PracticePurpose | null;
+  recipient?: RecipientType | null;
+  data_category?: DataCategory | null;
+  context_key?: string | null;
+  policy_scope_id?: string | null;
+}
+
 export interface EvidenceReference {
   quote: string;
   start_offset: number;
@@ -71,6 +125,8 @@ export interface PolicyFinding {
   title: string;
   summary: string;
   disclosure_status: DisclosureStatus;
+  practice_stance?: PracticeStance;
+  context?: PracticeContext | null;
   evidence: EvidenceReference[];
   uncertainty_note: string | null;
 }
@@ -93,6 +149,151 @@ export interface AnalysisResult {
 export interface PolicyAnalysisResponse {
   extraction: ExtractionResult;
   analysis: AnalysisResult;
+}
+
+// ---- Preferences & coverage types (M3.1) ----
+
+export const PREFERENCE_SCHEMA_VERSION = 1 as const;
+
+export type PreferenceDimension =
+  | "data_collection"
+  | "location_device_tracking"
+  | "targeted_advertising"
+  | "third_party_sharing"
+  | "data_retention"
+  | "user_rights"
+  | "secondary_use_profiling"
+  | "international_transfers";
+
+export type PreferenceLevel = "strict" | "balanced" | "relaxed" | "unsure";
+
+export type PreferenceSource =
+  | "explicit_user"
+  | "confirmed_preset"
+  | "policy_clarification"
+  | "suggested_inferred";
+
+export type PreferenceScope = "general" | "contextual";
+
+export interface PreferenceEntry {
+  preference_id: string;
+  dimension: PreferenceDimension;
+  level: PreferenceLevel | null;
+  source: PreferenceSource;
+  scope: PreferenceScope;
+  context?: PracticeContext | null;
+  note?: string | null;
+  updated_at: string;
+}
+
+export interface PreferenceProfile {
+  schema_version: number;
+  profile_id: string;
+  entries: PreferenceEntry[];
+  dismissed_question_keys: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export type CoverageStatus =
+  | "covered_by_contextual"
+  | "covered_by_general"
+  | "unanswered"
+  | "material_new_variation"
+  | "insufficient_policy_info"
+  | "unsupported_practice";
+
+export interface FollowUpQuestion {
+  question_key: string;
+  dimension: PreferenceDimension;
+  scope: PreferenceScope;
+  prompt: string;
+  reason: string;
+  suggested_context: PracticeContext | null;
+  options: PreferenceLevel[];
+  related_practice_ids: string[];
+}
+
+export interface PracticeCoverageResult {
+  practice_id: string;
+  coverage_status: CoverageStatus;
+  is_covered: boolean;
+  matched_preference: PreferenceEntry | null;
+  needs_follow_up: boolean;
+  follow_up_question: FollowUpQuestion | null;
+  reason: string;
+  dimension: PreferenceDimension | null;
+  context: PracticeContext | null;
+}
+
+export interface PolicyCoverageReport {
+  profile_id: string;
+  schema_version: number;
+  evaluations: PracticeCoverageResult[];
+  proposed_questions: FollowUpQuestion[];
+  covered_count: number;
+  unanswered_count: number;
+  clarification_count: number;
+  unresolved_count: number;
+}
+
+// ---- Scoring types (M3.2 / M3.3) ----
+
+export type ScoreStatus = "computed" | "insufficient_evidence" | "unanswered";
+
+export type AlignmentResult =
+  | "aligned"
+  | "partial_or_unclear"
+  | "conflict"
+  | "skipped";
+
+export interface ScoreFactor {
+  dimension: string;
+  label: string;
+  category: FindingCategory | null;
+  practice_stance: PracticeStance | null;
+  disclosure_status: DisclosureStatus | null;
+  alignment: AlignmentResult | null;
+  points_awarded: number;
+  max_points: number;
+  explanation: string;
+  finding_ids: string[];
+  evidence: EvidenceReference[];
+}
+
+export interface PrivacySafetyScore {
+  score: number | null;
+  status: ScoreStatus;
+  explanation: string;
+  evaluated_dimensions: string[];
+  skipped_dimensions: string[];
+  factors: ScoreFactor[];
+}
+
+export interface PersonalPrivacyFitScore {
+  score: number | null;
+  status: ScoreStatus;
+  explanation: string;
+  profile_id: string;
+  evaluated_dimensions: string[];
+  skipped_dimensions: string[];
+  factors: ScoreFactor[];
+  coverage_report: PolicyCoverageReport | null;
+}
+
+export interface ScoreAnalysisRequest {
+  analysis: AnalysisResult;
+  source_text: string;
+  extraction_quality_ok: boolean;
+  preference_profile?: PreferenceProfile | null;
+  sections?: DocumentSection[] | null;
+}
+
+export interface ScoreAnalysisResponse {
+  safety_score: PrivacySafetyScore;
+  fit_score: PersonalPrivacyFitScore;
+  coverage_report: PolicyCoverageReport;
+  revalidation_warnings: string[];
 }
 
 export interface HealthResponse {
@@ -213,4 +414,19 @@ export async function analyzePastedText(
     signal,
   });
   return handleResponse<PolicyAnalysisResponse>(res);
+}
+
+// ---- Deterministic policy scoring (no LLM call) ----
+
+export async function scorePolicyAnalysis(
+  request: ScoreAnalysisRequest,
+  signal?: AbortSignal,
+): Promise<ScoreAnalysisResponse> {
+  const res = await fetch(`${env.apiBaseUrl}/analysis/score`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+    signal,
+  });
+  return handleResponse<ScoreAnalysisResponse>(res);
 }

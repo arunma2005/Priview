@@ -109,6 +109,7 @@ class TestGeminiProvider:
         call = fake_client.models_mock.calls[0]
         assert call["model"] == "models/gemini-2.5-flash"
         assert call["config"].response_mime_type == "application/json"
+        assert call["config"].temperature == 0.0
 
     async def test_generate_text_returns_stripped_text(self):
         fake_client = _FakeGenAIClient(

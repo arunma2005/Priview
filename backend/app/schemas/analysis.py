@@ -34,6 +34,97 @@ class DisclosureStatus(str, Enum):
     UNCERTAIN = "uncertain"
 
 
+class PracticeStance(str, Enum):
+    """Privacy implication classification of a disclosed policy practice."""
+
+    PROTECTIVE = "protective"
+    NECESSARY_OR_STANDARD = "necessary_or_standard"
+    INTRUSIVE_OR_BROAD = "intrusive_or_broad"
+    UNCLEAR = "unclear"
+
+
+class PracticePurpose(str, Enum):
+    """Controlled vocabulary of processing/sharing purposes disclosed by a policy."""
+
+    ESSENTIAL_SERVICE = "essential_service"
+    SERVICE_DELIVERY = "service_delivery"
+    ORDER_FULFILMENT = "order_fulfilment"
+    SECURITY_FRAUD = "security_fraud"
+    ANALYTICS = "analytics"
+    PERSONALISATION = "personalisation"
+    ADVERTISING = "advertising"
+    BEHAVIOURAL_ADVERTISING = "behavioural_advertising"
+    DATA_BROKERAGE = "data_brokerage"
+    AI_TRAINING = "ai_training"
+    MODEL_TRAINING = "model_training"
+    CROSS_BORDER = "cross_border"
+    USER_CONTROL = "user_control"
+    UNSPECIFIED = "unspecified"
+
+
+class RecipientType(str, Enum):
+    """Controlled vocabulary of data recipients."""
+
+    NONE = "none"
+    ESSENTIAL_PROCESSORS = "essential_processors"
+    PAYMENT_PROCESSOR = "payment_processor"
+    DELIVERY_PROVIDER = "delivery_provider"
+    AFFILIATES = "affiliates"
+    ANALYTICS_PARTNERS = "analytics_partners"
+    ADVERTISING_PARTNERS = "advertising_partners"
+    ADVERTISING_PARTNER = "advertising_partner"
+    DATA_BROKERS = "data_brokers"
+    AI_PROVIDER = "ai_provider"
+    PUBLIC_AUTHORITIES = "public_authorities"
+    UNSPECIFIED = "unspecified"
+
+
+class DataCategory(str, Enum):
+    """Controlled vocabulary of personal data categories."""
+
+    ACCOUNT_CONTACT = "account_contact"
+    PAYMENT_BILLING = "payment_billing"
+    USAGE_BROWSING = "usage_browsing"
+    LOCATION_DEVICE = "location_device"
+    SENSITIVE_DATA = "sensitive_data"
+    COMMUNICATIONS_CONTENT = "communications_content"
+    GENERAL_PERSONAL = "general_personal"
+    UNSPECIFIED = "unspecified"
+
+
+class PracticeContext(BaseModel):
+    """Structured context describing a specific practice or scoped preference."""
+
+    purpose: PracticePurpose | None = None
+    recipient: RecipientType | None = None
+    data_category: DataCategory | None = None
+    context_key: str | None = Field(default=None, min_length=1, max_length=120)
+    policy_scope_id: str | None = Field(default=None, min_length=1, max_length=120)
+
+    @model_validator(mode="after")
+    def _clean_identifiers(self) -> PracticeContext:
+        if self.context_key is not None:
+            cleaned = self.context_key.strip()
+            self.context_key = cleaned or None
+        if self.policy_scope_id is not None:
+            cleaned_scope = self.policy_scope_id.strip()
+            self.policy_scope_id = cleaned_scope or None
+        return self
+
+    @property
+    def has_context_axes(self) -> bool:
+        """Return True if at least one structural context axis or key is specified."""
+        return any(
+            v is not None
+            for v in (
+                self.purpose,
+                self.recipient,
+                self.data_category,
+                self.context_key,
+            )
+        )
+
+
 class EvidenceReference(BaseModel):
     """A verified quotation anchored to exact character offsets and document structure."""
 
@@ -60,6 +151,8 @@ class PolicyFinding(BaseModel):
     title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     disclosure_status: DisclosureStatus
+    practice_stance: PracticeStance = PracticeStance.UNCLEAR
+    context: PracticeContext | None = None
     evidence: list[EvidenceReference] = Field(default_factory=list)
     uncertainty_note: str | None = None
 
