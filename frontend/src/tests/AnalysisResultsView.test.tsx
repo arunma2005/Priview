@@ -1,12 +1,22 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { AnalysisResultsView } from "../features/AnalysisResultsView";
-import type { AnalysisResult, ExtractionResult } from "../lib/api";
+import {
+  PREFERENCE_SCHEMA_VERSION,
+  type AnalysisResult,
+  type ExtractionResult,
+  type ScoreAnalysisResponse,
+} from "../lib/api";
 
 const SAMPLE_PLAIN_TEXT =
   "1. Data Collection\n\nWe collect your email address at signup.\n\n" +
   "2. Data Retention\n\nWe retain data as long as necessary.";
+
+const Q1 = "We collect your email address at signup.";
+const Q1_START = SAMPLE_PLAIN_TEXT.indexOf(Q1);
+const Q2 = "We retain data as long as necessary.";
+const Q2_START = SAMPLE_PLAIN_TEXT.indexOf(Q2);
 
 const SAMPLE_EXTRACTION: ExtractionResult = {
   title: "ClearCart Privacy Policy",
@@ -19,16 +29,16 @@ const SAMPLE_EXTRACTION: ExtractionResult = {
       heading: "1. Data Collection",
       page: 1,
       start_offset: 0,
-      end_offset: 59,
-      text: "We collect your email address at signup.",
+      end_offset: Q1_START + Q1.length,
+      text: Q1,
     },
     {
       section_id: "sec-0002",
       heading: "2. Data Retention",
       page: 2,
-      start_offset: 61,
+      start_offset: SAMPLE_PLAIN_TEXT.indexOf("2. Data Retention"),
       end_offset: SAMPLE_PLAIN_TEXT.length,
-      text: "We retain data as long as necessary.",
+      text: Q2,
     },
   ],
   plain_text: SAMPLE_PLAIN_TEXT,
@@ -48,9 +58,9 @@ const SAMPLE_ANALYSIS: AnalysisResult = {
       disclosure_status: "disclosed",
       evidence: [
         {
-          quote: "We collect your email address at signup.",
-          start_offset: 20,
-          end_offset: 60,
+          quote: Q1,
+          start_offset: Q1_START,
+          end_offset: Q1_START + Q1.length,
           section_id: "sec-0001",
           heading: "1. Data Collection",
           page: 1,
@@ -67,9 +77,9 @@ const SAMPLE_ANALYSIS: AnalysisResult = {
       disclosure_status: "vague_or_ambiguous",
       evidence: [
         {
-          quote: "We retain data as long as necessary.",
-          start_offset: 80,
-          end_offset: 116,
+          quote: Q2,
+          start_offset: Q2_START,
+          end_offset: Q2_START + Q2.length,
           section_id: "sec-0002",
           heading: null,
           page: null,
@@ -142,17 +152,21 @@ describe("AnalysisResultsView", () => {
 
     // Expand first finding and highlight quote
     await userEvent.click(toggles[0]);
-    expect(screen.getByText(/chars 20–60/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(new RegExp(`chars ${Q1_START}–${Q1_START + Q1.length}`, "i")),
+    ).toBeInTheDocument();
     expect(screen.getByText("p.1")).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole("button", { name: /view in document/i }));
     const mark = container.querySelector("mark");
     expect(mark).not.toBeNull();
-    expect(mark?.textContent).toBe(SAMPLE_PLAIN_TEXT.slice(20, 60));
+    expect(mark?.textContent).toBe(Q1);
 
     // Expand second finding (which has heading: null, page: null) -> should not fabricate page or heading
     await userEvent.click(toggles[1]);
-    expect(screen.getByText(/chars 80–116/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(new RegExp(`chars ${Q2_START}–${Q2_START + Q2.length}`, "i")),
+    ).toBeInTheDocument();
     expect(screen.queryByText("p.2")).toBeNull();
   });
 
@@ -193,5 +207,199 @@ describe("AnalysisResultsView", () => {
       screen.getByRole("button", { name: /return to extraction review/i }),
     );
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("displays separate Safety and Fit scores, navigates from factor to finding & EvidenceViewer, and handles missing evidence safely", async () => {
+    const scoring: ScoreAnalysisResponse = {
+      safety_score: {
+        score: 48,
+        status: "computed",
+        explanation: "Evaluated 2 safety dimensions.",
+        evaluated_dimensions: ["data_collection", "data_retention"],
+        skipped_dimensions: ["security"],
+        factors: [
+          {
+            dimension: "data_retention",
+            label: "Data Retention & Deletion",
+            category: "data_retention",
+            practice_stance: "unclear",
+            disclosure_status: "vague_or_ambiguous",
+            alignment: null,
+            points_awarded: 4.9,
+            max_points: 14.0,
+            explanation: "Retention duration uses open-ended wording.",
+            finding_ids: ["find-0002"],
+            evidence: [SAMPLE_ANALYSIS.findings[1].evidence[0]],
+          },
+          {
+            dimension: "security",
+            label: "Security Safeguards",
+            category: "security",
+            practice_stance: null,
+            disclosure_status: "not_mentioned",
+            alignment: null,
+            points_awarded: 3.5,
+            max_points: 10.0,
+            explanation: "Policy omits security safeguards disclosure.",
+            finding_ids: [],
+            evidence: [],
+          },
+        ],
+      },
+      fit_score: {
+        score: 25,
+        status: "computed",
+        explanation: "Evaluated 1 preference dimension.",
+        profile_id: "local-default",
+        evaluated_dimensions: ["data_retention"],
+        skipped_dimensions: ["targeted_advertising"],
+        factors: [
+          {
+            dimension: "data_retention",
+            label: "Data Retention & Deletion",
+            category: "data_retention",
+            practice_stance: "unclear",
+            disclosure_status: "vague_or_ambiguous",
+            alignment: "conflict",
+            points_awarded: 3.0,
+            max_points: 12.0,
+            explanation: "Open-ended retention conflicts with strict deletion expectation.",
+            finding_ids: ["find-0002"],
+            evidence: [SAMPLE_ANALYSIS.findings[1].evidence[0]],
+          },
+          {
+            dimension: "targeted_advertising",
+            label: "Targeted Advertising",
+            category: null,
+            practice_stance: null,
+            disclosure_status: null,
+            alignment: "skipped",
+            points_awarded: 0,
+            max_points: 0,
+            explanation: "Excluded because preference is unanswered.",
+            finding_ids: [],
+            evidence: [],
+          },
+        ],
+        coverage_report: {
+          profile_id: "local-default",
+          schema_version: PREFERENCE_SCHEMA_VERSION,
+          evaluations: [],
+          proposed_questions: [],
+          covered_count: 0,
+          unanswered_count: 1,
+          clarification_count: 0,
+          unresolved_count: 0,
+        },
+      },
+      coverage_report: {
+        profile_id: "local-default",
+        schema_version: PREFERENCE_SCHEMA_VERSION,
+        evaluations: [],
+        proposed_questions: [],
+        covered_count: 0,
+        unanswered_count: 1,
+        clarification_count: 0,
+        unresolved_count: 0,
+      },
+      revalidation_warnings: [],
+    };
+
+    const { container } = render(
+      <AnalysisResultsView
+        extraction={SAMPLE_EXTRACTION}
+        analysis={SAMPLE_ANALYSIS}
+        scoring={scoring}
+        onBackToReview={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    );
+
+    const safetyCard = screen.getByRole("heading", { name: "Privacy Safety Score" }).closest("article")!;
+    const fitCard = screen.getByRole("heading", { name: "Personal Privacy Fit Score" }).closest("article")!;
+    expect(within(safetyCard).getByText("48")).toBeInTheDocument();
+    expect(within(fitCard).getByText("25")).toBeInTheDocument();
+    expect(within(fitCard).getByText("Conflict")).toBeInTheDocument();
+    expect(within(fitCard).getByText("Skipped")).toBeInTheDocument();
+
+    // Expand missing-evidence factor in Safety card -> shows unavailable message, no fabricated link
+    const safetyDetailButtons = within(safetyCard).getAllByRole("button", {
+      name: /details & evidence/i,
+    });
+    await userEvent.click(safetyDetailButtons[1]);
+    expect(
+      within(safetyCard).getByText(/Supporting policy quotation unavailable/i),
+    ).toBeInTheDocument();
+
+    // Expand Fit factor with evidence -> click "Inspect in document" -> expands finding & highlights quote
+    const fitDetailButtons = within(fitCard).getAllByRole("button", {
+      name: /details & evidence/i,
+    });
+    await userEvent.click(fitDetailButtons[0]);
+    await userEvent.click(
+      within(fitCard).getByRole("button", { name: /inspect in document/i }),
+    );
+
+    const mark = container.querySelector("mark");
+    expect(mark).not.toBeNull();
+    expect(mark?.textContent).toBe("We retain data as long as necessary.");
+    const findingCard = document.getElementById("finding-find-0002");
+    expect(findingCard).not.toBeNull();
+    expect(
+      within(findingCard!).getByRole("button", { name: /hide supporting evidence/i }),
+    ).toBeInTheDocument();
+  });
+
+  it("renders insufficient_evidence and unanswered score states clearly without showing 0/100", () => {
+    const nullScoring: ScoreAnalysisResponse = {
+      safety_score: {
+        score: null,
+        status: "insufficient_evidence",
+        explanation: "Privacy Safety Score unavailable due to insufficient verified findings.",
+        evaluated_dimensions: [],
+        skipped_dimensions: ["data_collection"],
+        factors: [],
+      },
+      fit_score: {
+        score: null,
+        status: "unanswered",
+        explanation: "Answer at least one privacy preference to calculate your Personal Privacy Fit Score.",
+        profile_id: "local-default",
+        evaluated_dimensions: [],
+        skipped_dimensions: ["data_collection"],
+        factors: [],
+        coverage_report: null,
+      },
+      coverage_report: {
+        profile_id: "local-default",
+        schema_version: PREFERENCE_SCHEMA_VERSION,
+        evaluations: [],
+        proposed_questions: [],
+        covered_count: 0,
+        unanswered_count: 0,
+        clarification_count: 0,
+        unresolved_count: 0,
+      },
+      revalidation_warnings: [],
+    };
+
+    render(
+      <AnalysisResultsView
+        extraction={SAMPLE_EXTRACTION}
+        analysis={{ ...SAMPLE_ANALYSIS, findings: [] }}
+        scoring={nullScoring}
+        onPreferenceProfileChange={vi.fn()}
+        onClearPreferences={vi.fn()}
+        onBackToReview={vi.fn()}
+        onStartOver={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Insufficient evidence")).toBeInTheDocument();
+    expect(screen.getByText("Not answered")).toBeInTheDocument();
+    expect(
+      screen.getByText(/Answer at least one privacy preference to calculate/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /set preferences/i })).toBeInTheDocument();
   });
 });

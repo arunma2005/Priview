@@ -28,6 +28,38 @@ Strict grounding rules:
 - Distinguish explicit statements ("disclosed") from vague or open-ended wording
   ("vague_or_ambiguous", e.g. "as long as necessary" or "trusted partners") and
   conflicting or unclear statements ("uncertain").
+- Classify each finding's `category` (what policy area is addressed) separately from
+  its `practice_stance` (how protective or intrusive the practice is). A single
+  practice may span multiple dimensions—do not force advertising-partner sharing
+  into `cookies_tracking` alone when `data_sharing` or `data_use` also applies.
+- Classification rules for `practice_stance` and `context`:
+  - "protective": actively limits risk or strengthens user control (e.g. explicitly
+    refusing to sell personal data, short concrete retention limits, strong encryption,
+    opt-in consent).
+  - "necessary_or_standard": bounded operational processing needed to deliver or
+    secure the requested service:
+    * Payment or delivery processing (`data_sharing`, `purpose="service_delivery"` or
+      `"order_fulfilment"`, `recipient="payment_processor"` or `"delivery_provider"`).
+    * Strictly functional/session cookies (`cookies_tracking`, `purpose="essential_service"`).
+    * Location/device data used strictly for navigation or delivery
+      (`data_category="location_device"`, `purpose="service_delivery"`).
+    * First-party service analytics (`purpose="analytics"`).
+    Do NOT mark all data collection or third-party processing as intrusive.
+  - "intrusive_or_broad": broad, secondary, or commercial practices:
+    * Behavioural or targeted advertising (`purpose="advertising"` or
+      `"behavioural_advertising"`, and `recipient="advertising_partner"` /
+      `"advertising_partners"` when shared with ad networks or partners).
+    * Location or device tracking used for advertising (`data_category="location_device"`,
+      `purpose="behavioural_advertising"` or `"advertising"`).
+    * Secondary use, automated profiling, or AI model training (`data_use`,
+      `purpose="personalisation"` or `"model_training"` / `"ai_training"`).
+    * Data selling/brokerage (`purpose="data_brokerage"`, `recipient="data_brokers"`).
+  - "unclear": vague or incomplete wording that does not establish purpose, scope,
+    or safeguards (e.g. `"as long as necessary"` under `data_retention` with
+    `disclosure_status="vague_or_ambiguous"`, or unguarded/vague `international_transfers`).
+- Populate `context` (`purpose`, `recipient`, `data_category`, `context_key`) whenever
+  directly supported by the quoted evidence. Never invent or guess context that the
+  quotation does not establish; leave unknown fields null.
 - Identify important privacy topics that are absent from the policy under
   `missing_disclosures` with status "not_mentioned".
 - For every finding, provide one or more EXACT, character-for-character

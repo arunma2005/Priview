@@ -13,6 +13,8 @@ from app.schemas.analysis import (
     PolicyAnalysisResponse,
 )
 from app.schemas.document import ExtractionResult, SubmitTextRequest
+from app.schemas.preferences import PreferenceProfile
+from app.schemas.scoring import ScoreAnalysisRequest, ScoreAnalysisResponse
 from app.services.ai.factory import get_llm_provider
 from app.services.ai.gemini import AIConfigurationError, AIProviderError
 from app.services.analysis.analyzer import (
@@ -23,6 +25,15 @@ from app.services.analysis.analyzer import (
     ProviderFailureError,
 )
 from app.services.extraction.dispatcher import extract_from_paste
+from app.services.preferences.coverage import (
+    evaluate_policy_coverage,
+    practices_from_analysis,
+)
+from app.services.scoring import (
+    calculate_personal_fit_score,
+    calculate_privacy_safety_score,
+    revalidate_analysis_evidence,
+)
 
 router = APIRouter(prefix="/analysis", tags=["analysis"])
 
@@ -123,3 +134,52 @@ async def analyze_extracted_document(
 ) -> PolicyAnalysisResponse:
     """Run evidence-backed analysis on an existing ExtractionResult."""
     return await _run_analysis(body.extraction, service)
+
+
+@router.post(
+    "/score",
+    response_model=ScoreAnalysisResponse,
+    summary="Deterministically score a verified analysis result without invoking an LLM",
+    status_code=status.HTTP_200_OK,
+)
+def score_analysis_endpoint(
+    body: ScoreAnalysisRequest,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> ScoreAnalysisResponse:
+    """Revalidate submitted evidence and compute Safety Score, Fit Score, and coverage."""
+    if len(body.source_text) > settings.analysis_max_input_chars:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail=(
+                f"Document length ({len(body.source_text):,} chars) exceeds the "
+                f"supported scoring limit ({settings.analysis_max_input_chars:,} chars)."
+            ),
+        )
+
+    revalidated_analysis, revalidation_warnings = revalidate_analysis_evidence(
+        body.analysis,
+        body.source_text,
+        sections=body.sections,
+    )
+
+    profile = body.preference_profile or PreferenceProfile()
+    practices = practices_from_analysis(revalidated_analysis)
+    coverage_report = evaluate_policy_coverage(profile, practices)
+
+    safety_score = calculate_privacy_safety_score(
+        revalidated_analysis,
+        extraction_quality_ok=body.extraction_quality_ok,
+    )
+    fit_score = calculate_personal_fit_score(
+        revalidated_analysis,
+        profile,
+        coverage_report=coverage_report,
+        extraction_quality_ok=body.extraction_quality_ok,
+    )
+
+    return ScoreAnalysisResponse(
+        safety_score=safety_score,
+        fit_score=fit_score,
+        coverage_report=coverage_report,
+        revalidation_warnings=revalidation_warnings,
+    )

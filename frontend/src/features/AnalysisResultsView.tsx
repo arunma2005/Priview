@@ -1,16 +1,37 @@
 import { useState } from "react";
 import { EvidenceViewer } from "../components/EvidenceViewer";
-import { formatCategoryLabel, getDisclosureStatusDisplay } from "../lib/analysisLabels";
+import { FollowUpQuestionsCard } from "../components/FollowUpQuestionsCard";
+import { PreferenceProfilePanel } from "../components/PreferenceProfilePanel";
+import { ScoreSummarySection } from "../components/ScoreSummarySection";
+import {
+  formatCategoryLabel,
+  getDisclosureStatusDisplay,
+  getPracticeStanceDisplay,
+} from "../lib/analysisLabels";
 import type {
   AnalysisResult,
   EvidenceReference,
   ExtractionResult,
+  FollowUpQuestion,
   PolicyFinding,
+  PreferenceLevel,
+  PreferenceProfile,
+  ScoreAnalysisResponse,
+  ScoreFactor,
 } from "../lib/api";
 
 interface AnalysisResultsViewProps {
   extraction: ExtractionResult;
   analysis: AnalysisResult;
+  scoring?: ScoreAnalysisResponse | null;
+  recalculatingScore?: boolean;
+  scoringError?: string | null;
+  preferenceProfile?: PreferenceProfile | null;
+  onPreferenceProfileChange?: (next: PreferenceProfile) => void;
+  onClearPreferences?: () => void;
+  onAnswerFollowUp?: (question: FollowUpQuestion, level: PreferenceLevel) => void;
+  onDismissFollowUp?: (questionKey: string) => void;
+  onRetryScoring?: () => void;
   onBackToReview: () => void;
   onStartOver: () => void;
 }
@@ -35,22 +56,71 @@ function isSameEvidence(a: EvidenceReference | null, b: EvidenceReference): bool
 export function AnalysisResultsView({
   extraction,
   analysis,
+  scoring = null,
+  recalculatingScore = false,
+  scoringError = null,
+  preferenceProfile = null,
+  onPreferenceProfileChange,
+  onClearPreferences,
+  onAnswerFollowUp,
+  onDismissFollowUp,
+  onRetryScoring,
   onBackToReview,
   onStartOver,
 }: AnalysisResultsViewProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [selectedEvidence, setSelectedEvidence] = useState<EvidenceReference | null>(null);
+  const [highlightedFindingId, setHighlightedFindingId] = useState<string | null>(null);
+  const [showPreferencesEditor, setShowPreferencesEditor] = useState(false);
 
   const documentTitle = analysis.document_title ?? extraction.title ?? "Untitled Policy";
   const findingCount = analysis.findings.length;
+
+  const combinedWarnings: string[] = [...analysis.warnings];
+  if (scoring?.revalidation_warnings) {
+    for (const rw of scoring.revalidation_warnings) {
+      if (!combinedWarnings.includes(rw)) {
+        combinedWarnings.push(rw);
+      }
+    }
+  }
 
   function toggleFinding(findingId: string) {
     setExpandedIds((prev) => ({ ...prev, [findingId]: !prev[findingId] }));
   }
 
+  function handleInspectFactor(factor: ScoreFactor, evidence?: EvidenceReference) {
+    if (factor.finding_ids.length > 0) {
+      setExpandedIds((prev) => {
+        const next = { ...prev };
+        for (const id of factor.finding_ids) {
+          next[id] = true;
+        }
+        return next;
+      });
+      const primaryFindingId = factor.finding_ids[0];
+      setHighlightedFindingId(primaryFindingId);
+      const targetEl = document.getElementById(`finding-${primaryFindingId}`);
+      targetEl?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+    }
+
+    const fallbackFromFinding =
+      factor.finding_ids.length > 0
+        ? analysis.findings.find((f) => f.finding_id === factor.finding_ids[0])
+            ?.evidence[0]
+        : undefined;
+    const targetEvidence = evidence ?? factor.evidence[0] ?? fallbackFromFinding ?? null;
+    if (targetEvidence) {
+      setSelectedEvidence(targetEvidence);
+    }
+  }
+
+  const showScoringSection =
+    Boolean(scoring) || recalculatingScore || Boolean(scoringError);
+
   return (
     <div className="space-y-8">
-      {/* A. Results header */}
+      {/* 1. Results header */}
       <header className="flex flex-wrap items-start justify-between gap-4 border-b border-borderWarm pb-6">
         <div>
           <p className="text-xs font-semibold uppercase tracking-widest text-terracotta">
@@ -86,6 +156,16 @@ export function AnalysisResultsView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          {onPreferenceProfileChange && onClearPreferences && (
+            <button
+              type="button"
+              aria-expanded={showPreferencesEditor}
+              onClick={() => setShowPreferencesEditor((v) => !v)}
+              className="rounded border border-borderWarm bg-blush/40 px-3.5 py-1.5 text-sm font-medium text-ink transition-colors hover:border-terracotta hover:text-terracotta"
+            >
+              {showPreferencesEditor ? "Hide preferences" : "Edit preferences"}
+            </button>
+          )}
           <button
             type="button"
             onClick={onBackToReview}
@@ -103,8 +183,19 @@ export function AnalysisResultsView({
         </div>
       </header>
 
-      {/* F. Warnings */}
-      {analysis.warnings.length > 0 && (
+      {/* Inline preferences editor */}
+      {showPreferencesEditor && onPreferenceProfileChange && onClearPreferences && (
+        <PreferenceProfilePanel
+          profile={preferenceProfile}
+          onChange={onPreferenceProfileChange}
+          onClear={onClearPreferences}
+          onClose={() => setShowPreferencesEditor(false)}
+          closeLabel="Done editing"
+        />
+      )}
+
+      {/* Warnings (always shown even alongside verified findings) */}
+      {combinedWarnings.length > 0 && (
         <section
           aria-labelledby="analysis-warnings-heading"
           className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-4"
@@ -113,10 +204,10 @@ export function AnalysisResultsView({
             id="analysis-warnings-heading"
             className="text-xs font-semibold uppercase tracking-wider text-amber-900"
           >
-            Analysis warnings ({analysis.warnings.length})
+            Analysis warnings ({combinedWarnings.length})
           </h2>
           <ul className="space-y-1.5 text-sm text-amber-900">
-            {analysis.warnings.map((warning, index) => (
+            {combinedWarnings.map((warning, index) => (
               <li key={index} className="leading-relaxed">
                 • {warning}
               </li>
@@ -125,7 +216,36 @@ export function AnalysisResultsView({
         </section>
       )}
 
-      {/* B. Analysis summary */}
+      {/* 2–4. Privacy Safety Score, Personal Privacy Fit Score & Explainable Breakdowns */}
+      {showScoringSection && (
+        <ScoreSummarySection
+          safetyScore={scoring?.safety_score ?? null}
+          fitScore={scoring?.fit_score ?? null}
+          recalculating={recalculatingScore}
+          scoringError={scoringError}
+          onRetryScoring={onRetryScoring}
+          onOpenPreferences={
+            onPreferenceProfileChange ? () => setShowPreferencesEditor(true) : undefined
+          }
+          onInspectFactor={handleInspectFactor}
+        />
+      )}
+
+      {/* 5. Backend-proposed targeted follow-up questions */}
+      {scoring?.coverage_report &&
+        scoring.coverage_report.proposed_questions.length > 0 &&
+        onAnswerFollowUp &&
+        onDismissFollowUp && (
+          <FollowUpQuestionsCard
+            questions={scoring.coverage_report.proposed_questions}
+            dismissedQuestionKeys={preferenceProfile?.dismissed_question_keys ?? []}
+            disabled={recalculatingScore}
+            onAnswer={onAnswerFollowUp}
+            onDismiss={onDismissFollowUp}
+          />
+        )}
+
+      {/* Policy Summary */}
       <section
         aria-labelledby="analysis-summary-heading"
         className="rounded-lg border border-borderWarm bg-blush/35 p-6"
@@ -151,10 +271,9 @@ export function AnalysisResultsView({
         <p className="mt-2.5 text-sm leading-relaxed text-ink">{analysis.summary}</p>
       </section>
 
-      {/* Main findings + evidence workspace */}
+      {/* 6–7. Findings, Missing Disclosures & Evidence Viewer */}
       <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
         <div className="space-y-8 lg:col-span-7">
-          {/* C. Privacy findings / G. Empty state */}
           <section aria-labelledby="findings-heading" className="space-y-4">
             <h2 id="findings-heading" className="text-lg font-semibold text-ink">
               Verified Findings
@@ -194,16 +313,19 @@ export function AnalysisResultsView({
                     key={finding.finding_id}
                     finding={finding}
                     expanded={Boolean(expandedIds[finding.finding_id])}
+                    isHighlighted={highlightedFindingId === finding.finding_id}
                     selectedEvidence={selectedEvidence}
                     onToggle={() => toggleFinding(finding.finding_id)}
-                    onSelectEvidence={setSelectedEvidence}
+                    onSelectEvidence={(ev) => {
+                      setHighlightedFindingId(finding.finding_id);
+                      setSelectedEvidence(ev);
+                    }}
                   />
                 ))}
               </div>
             )}
           </section>
 
-          {/* E. Missing disclosures */}
           <section aria-labelledby="missing-disclosures-heading" className="space-y-3">
             <h2
               id="missing-disclosures-heading"
@@ -247,7 +369,6 @@ export function AnalysisResultsView({
           </section>
         </div>
 
-        {/* D. Evidence viewer */}
         <div className="lg:col-span-5 lg:sticky lg:top-6">
           <EvidenceViewer
             plainText={extraction.plain_text}
@@ -263,6 +384,7 @@ export function AnalysisResultsView({
 interface FindingCardProps {
   finding: PolicyFinding;
   expanded: boolean;
+  isHighlighted: boolean;
   selectedEvidence: EvidenceReference | null;
   onToggle: () => void;
   onSelectEvidence: (evidence: EvidenceReference) => void;
@@ -271,24 +393,43 @@ interface FindingCardProps {
 function FindingCard({
   finding,
   expanded,
+  isHighlighted,
   selectedEvidence,
   onToggle,
   onSelectEvidence,
 }: FindingCardProps) {
   const statusDisplay = getDisclosureStatusDisplay(finding.disclosure_status);
+  const stanceDisplay = finding.practice_stance
+    ? getPracticeStanceDisplay(finding.practice_stance)
+    : null;
   const evidenceCount = finding.evidence.length;
 
   return (
-    <article className="rounded-lg border border-borderWarm bg-surface p-5">
+    <article
+      id={`finding-${finding.finding_id}`}
+      className={[
+        "rounded-lg border bg-surface p-5 transition-colors",
+        isHighlighted ? "border-terracotta ring-1 ring-terracotta/30" : "border-borderWarm",
+      ].join(" ")}
+    >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold uppercase tracking-wider text-terracotta">
           {formatCategoryLabel(finding.category)}
         </span>
-        <span
-          className={`rounded border px-2 py-0.5 text-xs font-medium ${statusDisplay.badgeClass}`}
-        >
-          {statusDisplay.label}
-        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {stanceDisplay && (
+            <span
+              className={`rounded border px-2 py-0.5 text-xs font-medium ${stanceDisplay.badgeClass}`}
+            >
+              {stanceDisplay.label}
+            </span>
+          )}
+          <span
+            className={`rounded border px-2 py-0.5 text-xs font-medium ${statusDisplay.badgeClass}`}
+          >
+            {statusDisplay.label}
+          </span>
+        </div>
       </div>
 
       <h3 className="mt-2 text-base font-semibold text-ink">{finding.title}</h3>

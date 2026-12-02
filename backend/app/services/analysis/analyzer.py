@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.schemas.analysis import (
     AnalysisResult,
+    DataCategory,
     DisclosureStatus,
     EvidenceReference,
     FindingCategory,
     MissingInformationDisclosure,
     PolicyFinding,
+    PracticeContext,
+    PracticePurpose,
+    PracticeStance,
+    RecipientType,
 )
 from app.schemas.document import ExtractionResult
 from app.services.ai.base import LLMProvider
@@ -53,13 +58,71 @@ class _ProposedEvidence(BaseModel):
     quote: str = Field(min_length=1)
 
 
+def _coerce_enum_or_none(value: object, enum_cls: type) -> object:
+    if value is None or isinstance(value, enum_cls):
+        return value
+    if isinstance(value, str):
+        normalized = value.strip().lower().replace("-", "_").replace(" ", "_")
+        for member in enum_cls:
+            if member.value == normalized:
+                return member
+    return None
+
+
+class _ProposedContext(BaseModel):
+    purpose: PracticePurpose | None = None
+    recipient: RecipientType | None = None
+    data_category: DataCategory | None = None
+    context_key: str | None = Field(default=None, max_length=120)
+
+    @field_validator("purpose", mode="before")
+    @classmethod
+    def _coerce_purpose(cls, value: object) -> object:
+        return _coerce_enum_or_none(value, PracticePurpose)
+
+    @field_validator("recipient", mode="before")
+    @classmethod
+    def _coerce_recipient(cls, value: object) -> object:
+        return _coerce_enum_or_none(value, RecipientType)
+
+    @field_validator("data_category", mode="before")
+    @classmethod
+    def _coerce_data_category(cls, value: object) -> object:
+        return _coerce_enum_or_none(value, DataCategory)
+
+    @field_validator("context_key", mode="before")
+    @classmethod
+    def _clean_context_key(cls, value: object) -> str | None:
+        if not isinstance(value, str):
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
+    def to_practice_context(self) -> PracticeContext | None:
+        ctx = PracticeContext(
+            purpose=self.purpose,
+            recipient=self.recipient,
+            data_category=self.data_category,
+            context_key=self.context_key,
+        )
+        return ctx if ctx.has_context_axes else None
+
+
 class _ProposedFinding(BaseModel):
     category: FindingCategory
     title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     disclosure_status: DisclosureStatus
+    practice_stance: PracticeStance = PracticeStance.UNCLEAR
+    context: _ProposedContext | None = None
     evidence: list[_ProposedEvidence] = Field(default_factory=list)
     uncertainty_note: str | None = None
+
+    @field_validator("practice_stance", mode="before")
+    @classmethod
+    def _coerce_stance(cls, value: object) -> PracticeStance:
+        coerced = _coerce_enum_or_none(value, PracticeStance)
+        return coerced if isinstance(coerced, PracticeStance) else PracticeStance.UNCLEAR
 
 
 class _ProposedMissingDisclosure(BaseModel):
@@ -181,6 +244,8 @@ class PolicyAnalysisService:
                     title=pf.title,
                     summary=pf.summary,
                     disclosure_status=pf.disclosure_status,
+                    practice_stance=pf.practice_stance,
+                    context=pf.context.to_practice_context() if pf.context else None,
                     evidence=verified_refs,
                     uncertainty_note=pf.uncertainty_note,
                 )

@@ -192,12 +192,16 @@ describe("DocumentSubmitPage", () => {
       expect(screen.getByText("Analysed edited text.")).toBeInTheDocument();
     });
 
-    expect(fetchSpy).toHaveBeenLastCalledWith(
+    expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("/analysis/paste"),
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ text: editedContent, title: "Acme Cloud" }),
       }),
+    );
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.stringContaining("/analysis/score"),
+      expect.objectContaining({ method: "POST" }),
     );
 
     // Return to extraction review and verify edited text was preserved
@@ -339,12 +343,16 @@ describe("DocumentSubmitPage", () => {
       expect(screen.getByRole("heading", { name: /verified findings/i })).toBeInTheDocument();
     });
     expect(screen.getByText("Name collected")).toBeInTheDocument();
-    expect(fetchSpy).toHaveBeenLastCalledWith(
+    expect(fetchSpy).toHaveBeenCalledWith(
       expect.stringContaining("/analysis/analyze"),
       expect.objectContaining({
         method: "POST",
         body: JSON.stringify({ extraction: extracted.extraction }),
       }),
+    );
+    expect(fetchSpy).toHaveBeenLastCalledWith(
+      expect.stringContaining("/analysis/score"),
+      expect.objectContaining({ method: "POST" }),
     );
   });
 
@@ -395,7 +403,8 @@ describe("DocumentSubmitPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { name: /verified findings/i })).toBeInTheDocument();
     });
-    expect(fetchSpy).toHaveBeenCalledTimes(3);
+    // 1: /documents/paste, 2: /analysis/paste (503), 3: /analysis/paste (200), 4: /analysis/score
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
 
     // Back to review still has the edited text preserved
     await userEvent.click(screen.getByRole("button", { name: /back to extraction review/i }));
